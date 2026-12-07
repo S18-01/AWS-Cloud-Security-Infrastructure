@@ -1,22 +1,97 @@
-# AWS Cloud Security & Infrastructure
+# AWS Serverless Security Detection Pipeline
 
-University of Maryland cloud infrastructure coursework and a Terraform-managed security monitoring demo.
+**An event-driven threat detection pipeline on AWS, built with Terraform: logs land in S3, flow through SQS to a Lambda detector, and findings are stored in DynamoDB. Least-privilege IAM, encryption and failure alarms are built in throughout.**
 
-## Verification status
+[![Security pipeline CI](https://github.com/S18-01/AWS-Cloud-Security-Infrastructure/actions/workflows/security-pipeline.yml/badge.svg)](https://github.com/S18-01/AWS-Cloud-Security-Infrastructure/actions/workflows/security-pipeline.yml)
+![AWS](https://img.shields.io/badge/AWS-Lambda%20%C2%B7%20S3%20%C2%B7%20SQS%20%C2%B7%20DynamoDB-FF9900?logo=amazonaws&logoColor=white)
+![Terraform](https://img.shields.io/badge/IaC-Terraform-7B42BC?logo=terraform&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green)
 
-All seven unit tests and Terraform validation passed locally. [GitHub Actions CI passed](https://github.com/S18-01/AWS-Cloud-Security-Infrastructure/actions/runs/45555781051).
+---
 
-Live AWS verification is pending. The UMD student profile lacked `ec2:DescribeVpcAttribute` for the VPC lookup and `ssm:GetParameter` for the AMI lookup. Terraform stopped during planning before creating any AWS resources.
+## Architecture
 
-## Completed UMD coursework
+```mermaid
+flowchart TD
+    EC2["EC2 log producer<br/>(no inbound ports, IMDSv2)"] -->|upload JSON batch| S3["S3 log bucket<br/>encrypted, private, 7-day expiry"]
+    S3 -->|object-created event| SQS["SQS intake queue<br/>(SSE)"]
+    SQS --> Lambda["Lambda detector"]
+    Lambda -->|conditional write| DDB["DynamoDB findings"]
+    Lambda --> CW["CloudWatch Logs"]
+    SQS -->|after 5 failed receives| DLQ["Dead-letter queue"]
+    DLQ --> Alarm["CloudWatch alarm"]
+```
 
-| ENPM 818R exercise | Recorded result |
-| --- | --- |
-| EKS Fundamentals | Deployed NGINX in `us-east-1` under `student-smuragun`, scaled from two to three replicas, and verified HTTP 200 via port forwarding to a ClusterIP service. |
-| ECS and Fargate | Configured the container task definition and Fargate service. |
-| Blue-green deployment | Configured an ALB listener and two target groups, CodeDeploy, and an S3-hosted AppSpec revision. Deployment `d-7OIN256VM` succeeded. The final recorded cleanup check showed zero running tasks and a draining service. |
+**Detection rule:** five or more `ssh_login_failed` events from the same source IP in one log batch produce a **MEDIUM** finding (`repeated_ssh_login_failures`, mapped to [MITRE T1110 Brute Force](https://attack.mitre.org/techniques/T1110/)).
 
-The original coursework files are on another machine. The portfolio demo uses its own AWS resources.
+## Engineering decisions
+
+| Concern | How it's handled |
+|---|---|
+| **Duplicate delivery** | SQS is at-least-once, so finding IDs are a SHA-256 of bucket, key, rule and IP, and DynamoDB writes are conditional (`attribute_not_exists`). Redeliveries never create duplicate findings. |
+| **Partial failures** | Lambda returns partial batch responses, so only the failed SQS messages are retried, not the whole batch. |
+| **Poison messages** | After repeated failures, messages move to a dead-letter queue, and a CloudWatch alarm fires when it isn't empty. |
+| **Untrusted input** | The handler checks the event source, bucket, `logs/` prefix and `.json` suffix, caps payloads at 1 MB, and validates the JSON shape before processing. |
+
+## Security controls
+
+- **Least-privilege IAM:** the producer role can only `PutObject` to the `logs/` prefix. The Lambda role can only consume its queue, read that prefix, write to one table, and log to its own log group.
+- **S3:** public access blocked, plaintext (non-TLS) requests denied by bucket policy, server-side encryption, and logs expire after 7 days.
+- **SQS:** managed server-side encryption, with a queue policy that only accepts events from the log bucket.
+- **EC2:** zero inbound security-group rules (HTTPS egress only), IMDSv2 required, encrypted root volume.
+- **State hygiene:** Terraform state and plan files are git-ignored, and the provider lockfile is committed to pin versions.
+
+## Testing and CI
+
+Every push runs [GitHub Actions](.github/workflows/security-pipeline.yml):
+
+- 7 unit tests covering per-IP counting, threshold edges, ignoring successful logins, duplicate-delivery idempotency, partial batch retry, and S3 test events
+- shell syntax check of the EC2 bootstrap script
+- `terraform init` + `terraform validate`
+
+## Run it
+
+**Requirements:** Python 3.12, Terraform 1.5+, AWS CLI v2. Deploying needs an AWS account with a default VPC in `us-east-1`.
+
+**Verify locally** (no AWS credentials needed):
+
+```bash
+python -m unittest discover -s security-pipeline -v
+terraform -chdir=security-pipeline init -backend=false
+terraform -chdir=security-pipeline validate
+```
+
+On Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File .\Verify-Project.ps1`
+
+**Deploy the demo** (Windows):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Deploy-Demo.ps1
+```
+
+The script shows your AWS identity and the Terraform plan, and waits for you to type `deploy`. The EC2 producer then uploads eight synthetic SSH events, and the script checks DynamoDB for the expected finding (`192.0.2.10`, five failed attempts) and prints the Lambda logs. On Linux/macOS, run `terraform -chdir=security-pipeline apply` directly.
+
+**Clean up** to avoid charges (this deletes the demo data):
+
+```bash
+terraform -chdir=security-pipeline destroy
+```
+
+The demo uses a small EC2 instance, on-demand DynamoDB and no NAT gateway to keep costs low.
+
+**Status:** unit tests and Terraform validation pass in CI. A full live deployment is pending: the university AWS account used so far lacks two read permissions Terraform needs during planning (`ec2:DescribeVpcAttribute`, `ssm:GetParameter`), so it stopped before creating any resources.
+
+## Related AWS coursework (University of Maryland, ENPM 818R)
+
+| Lab | Outcome |
+|---|---|
+| EKS fundamentals | Deployed NGINX on EKS, scaled from 2 to 3 replicas, verified HTTP 200 through a ClusterIP service |
+| ECS on Fargate | Configured a container task definition and Fargate service |
+| Blue-green deployment | ALB with two target groups and CodeDeploy using an S3-hosted AppSpec; deployment succeeded and was cleanly torn down |
+| VPC, EC2 and Flow Logs | VPC networking, EC2 deployment and network log monitoring |
+| CloudTrail breach investigation | Analysed CloudTrail records with IAM context to investigate a simulated breach |
+| IAM enumeration | Reviewed IAM users, roles and policies for risky permissions |
 
 ```mermaid
 flowchart LR
@@ -26,61 +101,25 @@ flowchart LR
     ALB --> Green["Green Fargate tasks"]
 ```
 
-## Additional UMD coursework references
+## Project structure
 
-- **AWS VPC Creation, EC2 Deployment, and VPC Flow Log Monitoring.** Covered VPC networking, EC2 deployment, and network log monitoring.
-- **Investigating an AWS Breach with CloudTrail & IAM.** Covered preparing CloudTrail records for analysis and using IAM context during a breach investigation.
-- **Homework: IAM Enumeration Lab.** Covered reviewing IAM users, roles, and policies in a course lab.
-
-These assignments provide background for the portfolio demo, which uses synthetic SSH events generated by EC2.
-
-## Security monitoring demo
-
-```mermaid
-flowchart TD
-    EC2["EC2 log generator"] --> S3["S3 log bucket"]
-    S3 --> SQS["SQS event queue"]
-    SQS --> Lambda["Lambda detector"]
-    Lambda --> DDB["DynamoDB findings"]
-    Lambda --> CW["CloudWatch logs"]
-    SQS --> DLQ["Dead-letter queue"]
-    DLQ --> Alarm["CloudWatch alarm"]
+```
+security-pipeline/
+  main.tf.json         All AWS resources (S3, SQS, Lambda, DynamoDB, IAM, EC2, alarms)
+  handler.py           Lambda entry point: validation, idempotent writes, partial batch failures
+  detector.py          Detection rule
+  generate_logs.py     Synthetic SSH event generator
+  bootstrap.sh.tftpl   EC2 user-data that uploads the log batch
+  test_*.py            Unit tests
+Verify-Project.ps1     Local verification (Windows)
+Deploy-Demo.ps1        Guided deploy and finding check (Windows)
 ```
 
-EC2 generates eight synthetic SSH events on first boot and uploads one JSON batch with a unique object key. Five failure events from the same IP in one object trigger a medium-severity finding. The rule evaluates each object independently. Conditional DynamoDB writes deduplicate redeliveries, and partial batch responses retry individual failed SQS messages. A CloudWatch alarm monitors visible dead-letter messages. The alarm is visible in the console.
+## Author
 
-The producer role can only upload to the log prefix. Lambda can consume the intake queue, read the log prefix, put findings in one table, and write to its own CloudWatch log group. S3 blocks public access, denies plaintext transport, encrypts objects, and expires demo logs after seven days. SQS uses managed server-side encryption. The EC2 security group has zero inbound rules, IMDSv2 is required, and the root EBS volume is encrypted.
+**Siddharth Muragundla**, Security Engineer
+[Portfolio](https://siddharth-muragundla.vercel.app) · [LinkedIn](https://www.linkedin.com/in/siddhum) · [GitHub](https://github.com/S18-01)
 
-## Windows PowerShell
+## License
 
-Run from the repository root. Requirements are Python 3.12, Terraform 1.5+, AWS CLI v2, and AWS credentials with permission to provision the demo. The deployment uses `us-east-1` and requires a default VPC with an internet-routed default subnet in that region. The verify script runs locally without AWS credentials.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Verify-Project.ps1
-```
-
-The deploy script displays the AWS identity and plan and waits for you to type `deploy`. It checks DynamoDB for one medium finding for `192.0.2.10` with five attempts and retrieves the Lambda logs.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Deploy-Demo.ps1
-```
-
-If no finding appears, inspect Lambda CloudWatch logs and the EC2 system output. The producer is designed to stop after the upload or its final retry. The demo uses a small EC2 instance, one public IPv4 address while running, on-demand DynamoDB, and no NAT gateway. A stopped instance can still incur EBS and other stack charges. After capturing evidence, destroy the dedicated demo stack. This deletes the demo data.
-
-```powershell
-terraform '-chdir=security-pipeline' destroy
-```
-
-## GitHub publishing
-
-Run local verification, then review the staged files. Terraform state and plans are excluded from Git. Commit the provider lockfile generated by initialization to pin the versions selected locally.
-
-```powershell
-git add -- README.md .gitignore Verify-Project.ps1 Deploy-Demo.ps1 .github/workflows/security-pipeline.yml security-pipeline
-git diff --cached --check
-git status --short
-git commit -m "Add AWS security monitoring pipeline and document UMD coursework"
-git push -u origin feature/security-log-pipeline
-```
-
-Open a pull request into `main` and check the **Security pipeline CI** job before merging.
+[MIT](LICENSE)
