@@ -8,6 +8,10 @@
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
+### ▶ [Live interactive demo](https://aws-detection-pipeline.vercel.app)
+
+Runs in your browser, no install needed.
+
 ---
 
 ## Architecture
