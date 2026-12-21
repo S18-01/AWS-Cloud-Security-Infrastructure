@@ -14,6 +14,8 @@ Runs in your browser, no install needed.
 
 ---
 
+[![AWS Detection Pipeline live demo](docs/screenshot.jpg)](https://aws-detection-pipeline.vercel.app)
+
 ## Architecture
 
 ```mermaid
