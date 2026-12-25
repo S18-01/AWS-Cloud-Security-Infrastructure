@@ -6,7 +6,6 @@
 ![AWS](https://img.shields.io/badge/AWS-Lambda%20%C2%B7%20S3%20%C2%B7%20SQS%20%C2%B7%20DynamoDB-FF9900?logo=amazonaws&logoColor=white)
 ![Terraform](https://img.shields.io/badge/IaC-Terraform-7B42BC?logo=terraform&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-green)
 
 ### ▶ [Live interactive demo](https://aws-detection-pipeline.vercel.app)
 
@@ -125,7 +124,3 @@ Deploy-Demo.ps1        Guided deploy and finding check (Windows)
 
 **Siddharth Muragundla**, Security Engineer
 [Portfolio](https://siddharth-muragundla.vercel.app) · [LinkedIn](https://www.linkedin.com/in/siddhum) · [GitHub](https://github.com/S18-01)
-
-## License
-
-[MIT](LICENSE)
